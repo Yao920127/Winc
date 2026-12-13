@@ -128,9 +128,10 @@ impl Screen<'_> {
         let start = line_start + first_col;
         let line_end = line_end(self.doc.text(), line, start, chars.len(), truncated);
         // 按列对齐时，每个字符所在的单元格位置和所属的列。
+        let rule = self.doc.cell_rule(self.tab_width);
         let aligned = self.columns.map(|c| {
             let fields = Some(&mut *column_fields);
-            c.layout(slice, self.tab_width, chars.len(), column_cells, fields);
+            c.layout(slice, rule, chars.len(), column_cells, fields);
             (&column_cells[..], &column_fields[..], c.separator)
         });
 
@@ -284,26 +285,27 @@ impl Screen<'_> {
 
     /// 返回位置 `pos` 在本行中的段号（从 0 起）和 x 坐标。
     fn place(&self, row: &Row<'_>, pos: usize) -> (usize, f32) {
-        let (origin_x, cell, tab_width) = (self.origin_x, self.cell, self.tab_width);
+        let (origin_x, cell) = (self.origin_x, self.cell);
+        let rule = self.doc.cell_rule(self.tab_width);
         let col = (pos - row.line_start).min(row.chars.len());
         if row.breaks.rows() > 1 {
             let part = row.breaks.row_of(col);
             let gaps = row.gaps;
             let cells =
-                winc_core::wrap::cell_in_row_gapped(row.slice, &row.breaks, col, tab_width, gaps);
+                winc_core::wrap::cell_in_row_gapped(row.slice, &row.breaks, col, rule, gaps);
             return (part, origin_x + cells as f32 * cell);
         }
         let cells = match &row.aligned {
             Some((positions, ..)) => positions[col.min(positions.len() - 1)],
             None => row.prefix.get_or_init(|| {
-                let mut cells = text::prefix_cells_gapped(row.chars, tab_width, row.gaps);
+                let mut cells = text::prefix_cells_gapped(row.chars, rule, row.gaps);
                 // 制表符的宽度取决于所在的显示列，不从 0 起时逐个计算。
                 if row.base > 0 {
                     let mut at = row.base;
                     let mut behind = text::Behind::default();
                     cells[0] = at;
                     for (cell, &c) in cells[1..].iter_mut().zip(row.chars) {
-                        at += behind.cells(c, at, tab_width);
+                        at += behind.cells(c, at, rule);
                         *cell = at;
                     }
                 }
@@ -319,13 +321,14 @@ impl Screen<'_> {
             f(row.y, self.place(row, start).1, self.place(row, end).1);
             return;
         }
-        let (origin_x, cell, lh, tab_width) = (self.origin_x, self.cell, self.lh, self.tab_width);
+        let (origin_x, cell, lh) = (self.origin_x, self.cell, self.lh);
+        let rule = self.doc.cell_rule(self.tab_width);
         let (chars, breaks) = (row.chars, &row.breaks);
         let cols = (
             start.saturating_sub(row.line_start),
             end.saturating_sub(row.line_start),
         );
-        wrapped_spans(chars, breaks, cols, (tab_width, row.gaps), |part, a, b| {
+        wrapped_spans(chars, breaks, cols, (rule, row.gaps), |part, a, b| {
             let x = |cells: usize| origin_x + cells as f32 * cell;
             f(row.y + part as f32 * lh, x(a), x(b));
         });
@@ -575,6 +578,22 @@ impl Screen<'_> {
         let (app, p, lh, text_rect) = (self.app, &*self.app.palette, self.lh, self.text_rect);
         let (line_start, line_end) = (row.line_start, row.line_end);
         let shown = row.shown_cols();
+        if app.snippet.is_some() {
+            for range in app.snippet_highlights(self.doc.id) {
+                if range.end < line_start || range.start > line_end {
+                    continue;
+                }
+                self.spans(
+                    row,
+                    range.start.max(line_start),
+                    range.end.min(line_end),
+                    &mut |top, x0, x1| {
+                        let rect = Rect::new(x0, top + 1.0, (x1 - x0).max(2.0), lh - 2.0);
+                        frame.rect_clipped(rect, 3.0, p.search_match, text_rect);
+                    },
+                );
+            }
+        }
         if self.show_matches {
             let current = app.bars.search.current_match();
 
@@ -815,25 +834,35 @@ impl Screen<'_> {
         }
         let (p, clip, cell) = (&*self.app.palette, self.text_rect, self.cell);
         let room = SWATCH_CELLS as f32 * cell;
-        let side = (self.lh * SWATCH_SCALE).min(room - 2.0).round().max(4.0);
+        let side = (self.lh * SWATCH_SCALE).min(room - 4.0).round().max(4.0);
+        let gap = 4.0f32.min((room - side).max(2.0));
         for (col, [r, g, b, a]) in self.doc.swatches_on(row.line) {
             if col > row.chars.len() {
                 continue;
             }
             let (part, x) = self.place(row, row.line_start + col);
-            // 色块占用虚拟宽度的最后两列，紧挨其后的字符：同一位置的内联提示在它之前。
+            // 色块占用虚拟宽度的最后两列，与字面量之间保留清晰间距，垂直对齐字形视觉中线。
             let end = x + row.gaps.at(col) as f32 * cell;
-            let y = row.y + part as f32 * self.lh + ((self.lh - side) / 2.0).round();
-            let rect = Rect::new((end - (room + side) / 2.0).round(), y, side, side);
+            let base = row.baseline + part as f32 * self.lh;
+            let y = (base - self.app.fonts.code * 0.36 - side / 2.0).round();
+            let rect = Rect::new((end - side - gap).round(), y, side, side);
             if rect.right() < clip.x || rect.x > clip.right() {
                 continue;
             }
             let rgb = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
             let color = Color::hex(rgb).alpha(f32::from(a) / 255.0);
-            frame.rect_clipped(rect, 2.0, p.text_muted, clip);
+            frame.rect_clipped(rect, 2.5, p.text_muted.alpha(0.65), clip);
             let inner = Rect::new(rect.x + 1.0, rect.y + 1.0, side - 2.0, side - 2.0);
-            frame.rect_clipped(inner, 1.0, p.editor_bg, clip);
-            frame.rect_clipped(inner, 1.0, color, clip);
+            frame.rect_clipped(inner, 1.5, p.editor_bg, clip);
+            frame.rect_clipped(inner, 1.5, color, clip);
+            self.app.overlays.swatch_hits.borrow_mut().push(
+                crate::app::editor::color_picker::SwatchHit {
+                    doc: self.doc.id,
+                    line: row.line,
+                    col,
+                    rect: rect.intersect(clip),
+                },
+            );
         }
     }
 

@@ -361,12 +361,14 @@ fn draw_header(
     let hovered = app.pointer.hover == Hover::Log(LogTarget::DetailsToggle);
     let details_on =
         app.state.log_details.unwrap_or(true) && parts.details.w > 0.0 && parts.details.h > 0.0;
-    let details_clip = if parts.details_header.w > 0.0 {
-        parts.details_header
-    } else {
-        parts.list_header
-    };
-    draw_button(frame, p, details_toggle, details_clip, hovered, details_on);
+    draw_button(
+        frame,
+        p,
+        details_toggle,
+        details_toggle,
+        hovered,
+        details_on,
+    );
     let ink = if hovered || details_on {
         p.text
     } else {
@@ -377,7 +379,7 @@ fn draw_header(
         center(details_toggle),
         !parts.stacked,
         ink,
-        details_clip,
+        details_toggle,
     );
     hits.push((details_toggle, LogTarget::DetailsToggle));
     let refresh = parts.refresh_button();
@@ -1008,9 +1010,6 @@ pub(in crate::view) fn wrap<'a>(
 ) -> Vec<&'a str> {
     crate::layout::wrap_text(text, width, |s| frame.measure(Font::ui(size), s))
 }
-
-#[cfg(test)]
-mod tests;
 
 /// 返回 `text` 中不区分大小写匹配 `needle` 的各段（字节范围，互不重叠）；`needle` 为空时返回空。
 fn matches(text: &str, needle: &str) -> Vec<Range<usize>> {

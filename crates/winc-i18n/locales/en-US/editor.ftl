@@ -35,7 +35,7 @@ editor-replaced = Replaced { $count ->
     }
 editor-find-large-multiline = Multiline regex search isn’t supported in large files
 editor-replace-all-pending = Search isn’t finished yet; try Replace All again shortly
-editor-replace-all-too-many = More than 10,000 matches; can’t replace all
+editor-replace-all-too-many = More than 1,000,000 matches; can’t replace all
 editor-replace-all-gave-up = The regular expression backtracked too much on some lines, so the results are incomplete; can’t replace all
 editor-replace-too-long = The matched text is too long to replace
 editor-large-no-multi-cursor = The file is too large for multi-cursor search
@@ -93,6 +93,10 @@ editor-places-bookmarks-count = { $count ->
         [one] { $count } bookmark
        *[other] { $count } bookmarks
     }
+editor-places-jump-history-count = { $count ->
+        [one] { $count } location
+       *[other] { $count } locations
+    }
 editor-places-search-count = { $count ->
         [one] { $count } result
        *[other] { $count } results
@@ -105,6 +109,8 @@ editor-places-definitions = Definitions
 editor-places-implementations = Implementations
 editor-places-usages = Usages
 editor-places-bookmarks = Bookmarks
+editor-places-jump-history = Jump History
+editor-jump-history-none = No jump history
 
 ## Diff view.
 
@@ -343,3 +349,6 @@ editor-json-too-deep = Couldn’t { $action ->
         [compact] minify
        *[pretty] pretty-print
     } JSON: nesting is deeper than { $depth } levels
+editor-readonly-preview-locked = Editing in the preview is locked
+editor-lock-preview = Lock Editing
+editor-unlock-preview = Enable Editing

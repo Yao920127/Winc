@@ -53,6 +53,8 @@ pub enum PlacesKind {
     Usages,
     /// 整个工作区的书签。
     Bookmarks,
+    /// 近期跳转历史记录（类似 IDEA Recent Locations）。
+    JumpHistory,
     /// 在文件中查找的各处匹配。
     Search,
 }
@@ -65,6 +67,7 @@ impl PlacesKind {
             PlacesKind::Implementations => t!("editor-places-implementations"),
             PlacesKind::Usages => t!("editor-places-usages"),
             PlacesKind::Bookmarks => t!("editor-places-bookmarks"),
+            PlacesKind::JumpHistory => t!("editor-places-jump-history"),
             PlacesKind::Search => t!("workspace-search-dock-tab"),
         }
     }
@@ -76,6 +79,7 @@ impl PlacesKind {
             PlacesKind::Implementations => t!("editor-places-implementations-count", count = n),
             PlacesKind::Usages => t!("editor-places-usages-count", count = n),
             PlacesKind::Bookmarks => t!("editor-places-bookmarks-count", count = n),
+            PlacesKind::JumpHistory => t!("editor-places-jump-history-count", count = n),
             PlacesKind::Search => t!("editor-places-search-count", count = n),
         }
     }
@@ -159,8 +163,6 @@ pub struct DefinitionSearch {
     filter: Arc<Filter>,
     /// 第二阶段：后台线程剔除不算数的命中后送回的结果；为 `None` 时还在第一阶段。
     filtering: Option<mpsc::Receiver<Vec<FileResult>>>,
-    /// 发起查找的文件的语言，用于对结果排序。
-    language: &'static Language,
     /// 发起查找的文件。
     ///
     /// 该文件已查过，结果中排除；与该文件同一目录的结果排在前面。
@@ -212,7 +214,8 @@ impl App {
                     row.indent
                 }
                 None => {
-                    let language = winc_syntax::detect(&winc_editor::display_name(&place.path));
+                    let name = winc_editor::display_name(&place.path);
+                    let language = self.editor.detect_language(&name);
                     return winc_syntax::highlight_block(language, &place.preview)
                         .into_iter()
                         .next()
@@ -307,6 +310,7 @@ impl App {
         ) else {
             return;
         };
+        let filter = filter.with_file_types(self.editor.file_associations());
         let caret = doc.selection.head;
         let (caret_line, caret_col) = doc.text().pos_to_line_col(caret);
         let path = doc.path.clone();
@@ -374,24 +378,25 @@ impl App {
 
         let at_caret = !here.is_empty();
         let from = path.unwrap_or_default();
-        self.search_definition((name, language, filter), from, at_caret, receiver);
+        self.search_definition((name, filter), from, at_caret, receiver);
     }
 
     /// 在项目中查找名字 `name` 的定义，不看当前文件（差异中只读的一侧没有对应的文档）；
     /// `language` 决定声明的写法。
     pub(in crate::app) fn definition_by_name(&mut self, name: String, language: &'static Language) {
-        let Some(filter) = Filter::new(&name, language) else {
+        let types = self.editor.file_associations();
+        let Some(filter) = Filter::new(&name, language).map(|f| f.with_file_types(types)) else {
             return;
         };
-        self.search_definition((name, language, filter), PathBuf::new(), false, None);
+        self.search_definition((name, filter), PathBuf::new(), false, None);
     }
 
-    /// 在项目中后台查找名字 `name`（语言 `language`，判断器 `filter`）的定义：`from` 是发起查找的
+    /// 在项目中后台查找名字 `name`（判断器 `filter`）的定义：`from` 是发起查找的
     /// 文件，`at_caret` 为该文件中是否有这个名字的定义，`receiver` 见
     /// [`DefinitionSearch::receiver`]。没有打开目录时提示没有定义。
     fn search_definition(
         &mut self,
-        (name, language, filter): (String, &'static Language, Filter),
+        (name, filter): (String, Filter),
         from: PathBuf,
         at_caret: bool,
         receiver: Option<(String, Option<Place>)>,
@@ -405,7 +410,6 @@ impl App {
             name,
             filter: Arc::new(filter),
             filtering: None,
-            language,
             from,
             at_caret,
             usages_of: None,
@@ -495,7 +499,6 @@ impl App {
             name,
             filter: Arc::new(filter),
             filtering: None,
-            language: doc.highlighter.language(),
             from: doc.path.clone().unwrap_or_default(),
             at_caret: true,
             usages_of: Some(line),
@@ -657,7 +660,7 @@ impl App {
                     (
                         named,
                         p.path != *from,
-                        definition::rank(&p.path, search.language, &dir),
+                        definition::rank(&p.path, &search.filter, &dir),
                     )
                 };
                 key(a)
@@ -819,6 +822,7 @@ impl App {
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
+        self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;
         self.overlays.picker.vim_list = None;
@@ -874,7 +878,9 @@ impl App {
         // 列表已经取走，关闭面板时不保留淡出的影子：选中一项后就跳转过去，视图已经换了位置，
         // 影子没有意义。
         self.close_picker();
-        if places.kind == PlacesKind::Bookmarks {
+        if places.kind == PlacesKind::Bookmarks
+            || (places.kind == PlacesKind::JumpHistory && place.path.as_os_str().is_empty())
+        {
             self.open_bookmark(first, &place.path, place.line);
         } else {
             self.open_place(&place, &places.name);
@@ -979,7 +985,7 @@ fn filter_file(
             Err(_) => return,
         },
     };
-    let language = usages::language_of(&file.path, &text);
+    let language = filter.language_of(&file.path, &text);
     let positions: Vec<(usize, usize)> = file
         .matches
         .iter()

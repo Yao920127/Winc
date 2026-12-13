@@ -32,7 +32,7 @@ editor-replace-none = 无可替换的匹配项
 editor-replaced = 已替换 { $count } 处
 editor-find-large-multiline = 大文件不支持正则跨行查找
 editor-replace-all-pending = 查找尚未完成，请稍后再全部替换
-editor-replace-all-too-many = 匹配超过 10000 处，无法全部替换
+editor-replace-all-too-many = 匹配超过 1000000 处，无法全部替换
 editor-replace-all-gave-up = 正则表达式在部分行上回溯过多，查找结果不完整，无法全部替换
 editor-replace-too-long = 匹配的文本过长，无法替换
 editor-large-no-multi-cursor = 文件过大，不支持多光标查找
@@ -75,6 +75,7 @@ editor-places-definitions-count = { $count } 处定义
 editor-places-usages-count = { $count } 个用法
 editor-places-implementations-count = { $count } 处实现
 editor-places-bookmarks-count = { $count } 个书签
+editor-places-jump-history-count = { $count } 处位置
 editor-places-search-count = { $count } 个结果
 editor-places-no-match = 无匹配的位置
 editor-places-usages-suffix = { " " }的用法
@@ -84,6 +85,8 @@ editor-places-definitions = 定义
 editor-places-implementations = 实现
 editor-places-usages = 用法
 editor-places-bookmarks = 书签
+editor-places-jump-history = 跳转历史
+editor-jump-history-none = 暂无跳转历史
 
 ## 差异视图。
 
@@ -304,3 +307,6 @@ editor-json-too-deep = 无法{ $action ->
         [compact] 压缩
        *[pretty] 美化
     } JSON：嵌套超过 { $depth } 层
+editor-readonly-preview-locked = 预览中的编辑已锁定
+editor-lock-preview = 锁定编辑
+editor-unlock-preview = 启用编辑

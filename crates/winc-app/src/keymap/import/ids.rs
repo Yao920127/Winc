@@ -37,6 +37,7 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["Forward"],
         &["workbench.action.navigateForward"],
     ),
+    (JumpHistory, &["RecentLocations"], &[]),
     (
         ShowCommands,
         &["GotoAction"],
@@ -375,6 +376,7 @@ const IDS: &[(Action, &[&str], &[&str])] = &[
         &["EditorUnSelectWord"],
         &["editor.action.smartSelect.shrink"],
     ),
+    (SelectLine, &[], &["expandLineSelection"]),
     (
         AddCursorAbove,
         &["EditorCloneCaretAbove"],

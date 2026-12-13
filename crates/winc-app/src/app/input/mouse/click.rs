@@ -6,9 +6,61 @@ use crate::app::git::panel::PanelHit;
 
 impl App {
     /// 处理鼠标按键 `button` 在当前鼠标位置按下。
+    ///
+    /// 左键按在按钮上时先不执行，留到松开（见 [`App::release_button`]）。
     pub(in crate::app) fn on_mouse_down(&mut self, button: MouseButton) {
+        // 上一次按下没有收到松开：不再等它。
+        self.pointer.deferred_press = None;
+        if button == MouseButton::Left && self.defers_press() {
+            self.pointer.deferred_press = Some(self.pointer.mouse);
+            return;
+        }
         self.mouse_pressed(button);
         self.settle_tree();
+    }
+
+    /// 鼠标下是否是一个一次性的按钮，其操作应在松开时才执行。
+    ///
+    /// 只包括点一下就完成的按钮；打开菜单的按钮、可以拖动的部件（标签、文件树、滚动条、
+    /// 分隔条、文字）按下就开始响应。
+    fn defers_press(&self) -> bool {
+        if self.settings.open
+            || self.overlays.has_dialog()
+            || self.overlays.picker.open
+            || self.lsp_renaming()
+            || self.pointer.modifiers.control_key() && cfg!(target_os = "macos")
+        {
+            return false;
+        }
+        let (x, y) = self.pointer.mouse;
+        matches!(
+            self.target_at(x, y),
+            Target::NoticeButton(_)
+                | Target::NoticeClose(_)
+                | Target::TreeTool(_)
+                | Target::SidebarButton
+                | Target::NewTab
+                | Target::Preview(_)
+                | Target::Browser
+                | Target::RunFile
+                | Target::LatexStatus
+                | Target::Placeholder(_)
+                | Target::Start(_)
+                | Target::HttpRun(_)
+        )
+    }
+
+    /// 左键松开：按下时留待松开的按钮，鼠标仍在同一个按钮上才执行。
+    pub(in crate::app) fn release_button(&mut self) {
+        self.release_color_picker();
+        let Some((px, py)) = self.pointer.deferred_press.take() else {
+            return;
+        };
+        let (x, y) = self.pointer.mouse;
+        if self.target_at(px, py) == self.target_at(x, y) {
+            self.mouse_pressed(MouseButton::Left);
+            self.settle_tree();
+        }
     }
 
     /// 这次按下落在 `target` 上，是否在快速打开、名字输入框以外，需要先把它们收尾。
@@ -76,6 +128,7 @@ impl App {
         // 同一个键上一次按下没有收到松开：它保持的布局和待切换的展开在命中测试之前结束。
         if button == MouseButton::Left {
             self.pointer.expand_tab = None;
+            self.pointer.settings_plugin_pressed = None;
         }
         self.end_pane_hold_of(button);
         let pressed_tab = self.pointer.pressed_tab.take();
@@ -151,7 +204,7 @@ impl App {
         if (button == MouseButton::Left && self.alert_mouse_down())
             || self.overlays.alert.is_some()
             || self.popup_mouse_down(button)
-            || self.tab_switch_mouse_down()
+            || self.tab_switch_mouse_down(button)
         {
             return;
         }
@@ -170,9 +223,15 @@ impl App {
             return;
         }
 
-        // 「未提交的更改」中点在某一段的差异上：中键、侧键先按快捷键查找，命令作用于整个标签
-        // （如跨文件跳到上一处、下一处更改），同按键。侧键没有别的用途，其余交给那一段，按差异
-        // 标签处理。
+        // 中键和侧面的两个键可以绑定命令（侧键默认是后退、前进）。全局的绑定先于下面切换窗格和
+        // 终端执行，不移动光标，也不改变焦点。
+        if self.global_mouse_shortcut(button, x, y) {
+            return;
+        }
+
+        // 「未提交的更改」中点在某一段的差异上：中键、侧键先按编辑区限定的快捷键查找，命令作用于
+        // 整个标签（如跨文件跳到上一处、下一处更改），同按键。侧键没有别的用途，其余交给那一段，
+        // 按差异标签处理。
         if self.combined_takes_pointer(x, y) {
             if self.combined_active()
                 && (self.mouse_shortcut(button, x, y)
@@ -186,20 +245,16 @@ impl App {
         }
 
         // 点在前台以外的窗格里：先把它换到前台，这次按下按它的位置处理。
-        if let Some(pane) = self.background_pane_at(x, y)
-            && self.pane_divider_at(x, y).is_none()
-        {
+        if let Some(pane) = self.pane_to_press(x, y) {
             self.press_pane(pane, button);
         }
         // 点在终端不在用的一栏上：先改用那一栏；按在分栏的分隔线上是调整大小，不换。
         self.focus_terminal_group_at(x, y);
-        // 点在终端标签里不在前台的终端上：同样先换到前台。按在分隔线上是调整大小，不换。
-        if self.terminal_split_at(x, y).is_none() {
-            self.focus_terminal_pane_at(x, y);
-        }
+        // 点在终端标签里不在前台的终端上：同样先换到前台。
+        self.focus_terminal_pane_at(x, y);
         let l = self.layout;
 
-        // 中键和侧面的两个键可以绑定命令（侧键默认是后退、前进）；侧键没有别的用途。
+        // 限定区域的鼠标键绑定在切换窗格和终端之后执行，作用于按下处。侧键没有别的用途。
         if self.mouse_shortcut(button, x, y)
             || matches!(button, MouseButton::Back | MouseButton::Forward)
         {
@@ -210,12 +265,23 @@ impl App {
         if self.terminal.rename.is_some() && self.field_at(x, y) != Some(Focus::TerminalRename) {
             self.finish_terminal_rename(true);
         }
+        if self.tabs.rename.is_some() && self.field_at(x, y) != Some(Focus::TabRename) {
+            self.finish_tab_rename(true);
+        }
+        if self.overlays.color_picker.is_some() {
+            if button == MouseButton::Left && self.press_color_picker(x, y) {
+                return;
+            }
+            if button != MouseButton::Left {
+                self.close_color_picker(false);
+            }
+        }
 
         // 终端网格上的中键、右键：程序要了鼠标时上报给它（左键在下面按部件分发时处理）。网格被
         // 辅助栏的「搜索」标签、在文件中查找的对话框等部件遮挡时不上报。
         if matches!(button, MouseButton::Middle | MouseButton::Right)
             && !self.settings.open
-            && self.overlays.form_dialog.is_none()
+            && !self.overlays.has_dialog()
             && self.terminal_view().contains(x, y)
             && !self
                 .terminal_find_bar()
@@ -234,7 +300,7 @@ impl App {
         // 中键在编辑区的文字上拖动时进行列选择，效果等同于 `⇧⌥` 拖动。
         if button == MouseButton::Middle
             && !self.settings.open
-            && self.overlays.form_dialog.is_none()
+            && !self.overlays.has_dialog()
             && !self.overlays.picker.open
             && l.text.contains(x, y)
             && self.active_shows_text()
@@ -246,7 +312,7 @@ impl App {
         // 差异里可编辑一侧的文字上同样框出一列。
         if button == MouseButton::Middle
             && !self.settings.open
-            && self.overlays.form_dialog.is_none()
+            && !self.overlays.has_dialog()
             && !self.overlays.picker.open
             && self.over_diff_editable(x, y)
         {
@@ -320,6 +386,10 @@ impl App {
             self.git.changes.popup = None;
         }
 
+        if self.overlays.plugin_input.is_some() {
+            self.click_plugin_input(x, y);
+            return;
+        }
         // 设置浮层位于最上层，打开时所有点击都先交给它。
         if self.settings.open {
             self.click_settings(x, y);
@@ -406,7 +476,12 @@ impl App {
                 self.click_panel(x, y);
             }
             Target::Prompt => {
-                self.set_focus(Focus::Prompt);
+                let focus = if self.field_at(x, y) == Some(Focus::TabRename) {
+                    Focus::TabRename
+                } else {
+                    Focus::Prompt
+                };
+                self.set_focus(focus);
                 self.click_field(x, y);
             }
             Target::Search => self.click_search(x, y),
@@ -435,6 +510,7 @@ impl App {
             Target::Preview(mode) => self.choose_preview_mode(mode),
             Target::Browser => self.open_in_browser(),
             Target::RunFile => self.run_active_file(),
+            Target::PluginButton(bar, index) => self.press_plugin_button(bar, index),
             Target::MarkdownLink(link) => self.open_markdown_link(link),
             Target::MarkdownToc(target) => self.press_toc(target),
             Target::MarkdownText(_) => self.click_markdown(x, y),
@@ -468,6 +544,18 @@ impl App {
                     self.close_tab(index);
                 } else {
                     let preview = self.preview_index() == Some(index);
+                    let was_active = self.editor.active == Some(index);
+                    let can_rename = !double
+                        && !preview
+                        && was_active
+                        && self.window.focused
+                        && self.pointer.modifiers.is_empty()
+                        && self
+                            .editor
+                            .documents
+                            .get(index)
+                            .is_some_and(App::can_rename_tab);
+                    self.tabs.rename_pending = can_rename.then_some(id).flatten();
                     self.pointer.pressed_tab = id;
                     self.press_tab(index, (x, y));
                     if double && preview {
@@ -570,10 +658,8 @@ impl App {
                     self.open_log_row_first_file(row);
                 }
             }
-            // 按住 `⌥` 点击最近的目录时在新窗口中打开，与项目菜单中 `⌥` 的含义保持统一。
-            Target::Start(crate::app::StartAction::Recent(i))
-                if self.pointer.modifiers.alt_key() =>
-            {
+            // 按住 `⌘`/`Ctrl` 或 `⌥` 点击最近的目录时临时在新窗口中打开，不修改默认打开方式。
+            Target::Start(crate::app::StartAction::Recent(i)) if self.new_window_held() => {
                 self.open_recent_in_new_window(i);
             }
             Target::Start(action) => self.run_start_action(action),
@@ -738,6 +824,23 @@ impl App {
             Target::OutlineDivider => {
                 let (start, size) = self.outline_drag_start(y);
                 self.pointer.drag = Drag::OutlineDivider { start, size };
+            }
+            Target::CommitDrawerDivider(drawer) if self.click_count(x, y) == 2 => {
+                self.reset_commit_drawer_height(drawer);
+            }
+            Target::CommitDrawerDivider(drawer) => {
+                let parts = self.commit_parts();
+                let area = match drawer {
+                    crate::app::CommitDrawer::Worktrees => parts.worktrees,
+                    crate::app::CommitDrawer::Stashes => parts.stashes,
+                };
+                if let Some(area) = area {
+                    self.pointer.drag = Drag::CommitDrawerDivider {
+                        drawer,
+                        start: y,
+                        size: area.h,
+                    };
+                }
             }
             Target::GitPanel(PanelHit::Divider) if self.click_count(x, y) == 2 => {
                 self.reset_git_panel_height();
